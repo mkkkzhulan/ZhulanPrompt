@@ -2,7 +2,11 @@ import Foundation
 
 public protocol Choice: Sendable, RawRepresentable, CaseIterable, Identifiable, Codable, Hashable
 where RawValue == String {}
-extension Choice { public var id: String { rawValue } }
+extension Choice {
+    public var id: String { rawValue }
+    // Keep the original persisted value so existing preferences and drafts still decode.
+    public var displayName: String { (self as? Depth) == .grill ? "逐题访谈" : rawValue }
+}
 
 public enum Depth: String, Choice {
     case fast = "极速"
@@ -14,7 +18,7 @@ public enum Depth: String, Choice {
         case .fast: return "无需访谈，保留原意"
         case .smart: return "只问会改变结果的事"
         case .deep: return "分轮核对目标和证据"
-        case .grill: return "追问取舍，确认后出稿"
+        case .grill: return "一次只问一题，答完再继续"
         }
     }
 }
@@ -122,7 +126,7 @@ public struct Request: Sendable, Equatable, Codable {
     public var title: String {
         String(input.trim.split(whereSeparator: \.isNewline).first.map(String.init)?.prefix(48) ?? "")
     }
-    public var activeScenario: Scenario { scenario == .automatic ? Rules.classify(input + "\n" + facts) : scenario }
+    public var activeScenario: Scenario { scenario == .automatic ? Rules.classify(input, facts: facts) : scenario }
 }
 extension String {
     public var trim: String { trimmingCharacters(in: .whitespacesAndNewlines) }

@@ -37,7 +37,11 @@ public struct Submission: Sendable {
     public func reviewed(_ response: Advice) throws -> Advice {
         guard !omitted.isEmpty else { return response }
         // A choice can be withheld from the network without granting a forbidden action locally.
-        if Integrity.reversesRestriction(source, body: response.body) { throw ModelProblem.reversedScope }
+        if Integrity.reversesRestriction(source, body: response.body)
+            || Integrity.changedStage(source, body: response.body) != nil
+        {
+            throw ModelProblem.reversedScope
+        }
         var draft = response
         let note = "本次未发送" + omitted.joined(separator: "、") + "。请对照原话核对。"
         draft.notes.insert(note, at: 0)
@@ -65,7 +69,7 @@ public struct Submission: Sendable {
         rows.append(
             "本次设置\n"
                 + [
-                    r.activeScenario.rawValue, r.depth.rawValue, r.output.rawValue, r.target.rawValue,
+                    r.activeScenario.rawValue, r.depth.displayName, r.output.rawValue, r.target.rawValue,
                     r.voice.rawValue, r.language.rawValue,
                 ]
                 .joined(separator: " · "))

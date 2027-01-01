@@ -13,6 +13,9 @@ func runChecks() throws {
     }
     try continuityChecks(verify)
     try dailyUseChecks(verify)
+    runProjectKickoffTests(verify)
+    try modelScopeChecks(verify)
+    try conversationChecks(verify)
     let examples: [(String, Scenario)] = [
         ("调试 Swift 代码，修复启动闪退", .software),
         ("对比 DSC 样品峰值变化，能否证明某组最优？", .science),

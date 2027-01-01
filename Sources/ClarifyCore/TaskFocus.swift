@@ -23,19 +23,23 @@ enum TaskFocus {
     }
 
     static func isContinuation(_ text: String) -> Bool {
-        let s = text.trim
-        return s.count <= 60
-            && s.matches(
-                #"^(?:好[的啊]?[，,。 ]*)?(?:就|还是|那就|请|先)?(?:按推荐|全部按推荐|按你说的|按之前的|接着上次|继续上一步|照上次|按上一版|(?:选|用|按|采纳|换成|改用)第[一二三四五六七八九十0-9]+[版种个条项套步]|继续[吧。！! ]*$)"#
-            )
+        Conversation.isFollowUp(text)
+    }
+
+    static func asksForTrial(_ text: String) -> Bool {
+        text.hasAny(["试用", "自己用", "用一遍", "实际跑", "跑通", "走一遍", "亲自试", "实机", "试一下", "试一次", "试一遍", "实际操作", "自己先试"])
+            && !text.matches(
+                #"(?:不|别|勿|禁止|无需|不用|不要|不必|不想|暂缓)[^，。；,;\n]{0,8}(?:试|用|跑|操作|执行)|(?:只|仅|先).{0,7}(?:方案|计划|建议|思路|设计稿)"#)
     }
 
     static func softwareCue(_ text: String) -> (String, String)? {
-        if text.hasAny(["试用", "自己用", "用一遍", "实际跑", "跑通", "走一遍", "亲自试", "实机", "试一下", "试一次", "试一遍", "实际操作", "自己先试"]),
-            !text.matches(#"(?:不|别|勿|禁止|无需|不用|不要|不必|不想|暂缓).{0,8}(?:试|用|跑|操作|执行)|(?:只|仅|先).{0,7}(?:方案|计划|建议|思路|设计稿)"#)
-        {
+        if asksForTrial(text) {
+            // An explicit ban on publication does not cancel a requested local fix.
+            let localScope = text.replacingOccurrences(
+                of: #"(?:先|暂时|暂)?(?:别|不要|不|禁止|不得|无需|不用)(?:自行|直接|对外)?(?:发布|部署|外发|上线|上传|上架)"#,
+                with: "", options: .regularExpression)
             if text.matches(#"(?:修好|修完|修复|修正|改好|改完|解决掉|修一修|修一下|改掉|排错)"#)
-                && !Rules.limitsScope(text) && !text.matches(#"不.{0,3}(?:改|修)|等.{0,6}确认"#)
+                && !Rules.limitsScope(localScope) && !localScope.matches(#"不.{0,3}(?:改|修)|等.{0,6}确认"#)
             {
                 return ("选一个日常任务，从输入一直试到拿到可用结果。记录卡在哪一步、预期和实际表现。修好后用同一份输入重试，说明哪些问题已解决，哪些还没验证。", "把“好用”落到同一次操作的修复前后对比。")
             }

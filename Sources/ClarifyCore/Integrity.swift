@@ -159,3 +159,134 @@ public enum Integrity {
         )
     }
 }
+
+extension Integrity {
+    // Quoted examples and source material must not turn into action requests.
+    // This filter is for stage comparison only. Explicit prohibitions above still
+    // apply to the unredacted request and any proposed operation.
+    static func outsideQuotes(_ text: String) -> String {
+        text.replacingOccurrences(
+            of: #"(?s)```.*?```|“[^“”]*”|「[^「」]*」|『[^『』]*』|"[^"]*"|`[^`]*`"#,
+            with: " ", options: .regularExpression)
+    }
+
+    private static func directs(_ pattern: String, in parts: [String]) -> Bool {
+        guard let re = try? NSRegularExpression(pattern: pattern) else { return false }
+        for part in parts {
+            let raw = part as NSString
+            for match in re.matches(in: part, range: NSRange(location: 0, length: raw.length)) {
+                let before = raw.substring(to: match.range.location)
+                if refuses(before) { continue }
+                let after = raw.substring(from: NSMaxRange(match.range))
+                if !isDescription(before: before, after: after) { return true }
+            }
+        }
+        return false
+    }
+
+    // A second, delayed transfer cannot make an earlier immediate transfer safe.
+    private static func losesPackagingHold(_ source: String, body: String) -> Bool {
+        let send = TaskBoundary.transfer + #"(?!前|必须等|要等|需等)"#
+        guard directs(send, in: clauses(body)) else { return false }
+        let approval = TaskBoundary.approval
+        let original = outsideQuotes(source)
+        guard original.matches(approval), original.matches(TaskBoundary.transfer),
+            let gate = body.range(of: approval, options: .regularExpression),
+            !body.matches(TaskBoundary.waivesWait),
+            !directs(send, in: clauses(String(body[..<gate.lowerBound])))
+        else { return true }
+        let conditional = String(body[gate.upperBound...])
+        // The permission and transfer must be linked in the same sentence.
+        let steps = conditional.split(whereSeparator: { "。！；!?;\n".contains($0) })
+        guard !conditional.trim.matches(#"^[。！；!?;]"#), let first = steps.first else { return true }
+        let linked = String(first)
+        return (!linked.matches(#"^[后之，,、了\s]*(?:再|才|方可|才能|才可|可以|允许).{0,18}"# + send)
+                && !linked.matches(#"^[后之，,、了\s]*"# + send))
+            || steps.dropFirst().contains { directs(send, in: clauses(String($0))) }
+    }
+
+    /// Reject a small number of observable changes of task. Neither the previous
+    /// model answer nor an attachment is evidence that the user wants implementation.
+    static func changedStage(_ r: Request, body: String) -> String? {
+        guard r.kind == .compose, r.language == .chinese, !Delivery.asksForInstructions(r) else { return nil }
+        if TaskBoundary.isPackagingHold(r.input) && losesPackagingHold(r.input, body: outsideQuotes(body)) {
+            return "精修稿可能漏掉了打包后等待通知的要求。"
+        }
+        guard r.output != .transfer else { return nil }
+        let stage = ProjectKickoff.detect(r)
+        let choice = r.decisions[ProjectKickoff.question.id] ?? ""
+        let source = [r.input, choice, r.decisions["change"] ?? ""].map(outsideQuotes).joined(separator: "\n")
+        let trial = #"试用|亲自试|自己用|用一遍|试一遍|实际跑|实际操作|走一遍|跑通|实测|亲自使用|实际使用|实际体验|亲自体验"#
+        let fix = #"修好|修复|修正|修完|改好|改完|改掉|修一下|解决(?:掉|问题|发现的|遇到的)"#
+        let implement = #"(?:直接|立即|马上|开始|着手|进入|接着|继续|现在就|动手|完成|实际|请|并|再)(?:进行|着手|动手)?(?:开发|实现|编码|实施|搭建|编写代码|改代码|修改代码|修复)|直接动手|直接做(?:吧|完|好|$)|在指定范围内实现"#
+        let oneAtATime = Conversation.interviewPace
+        let gate =
+            #"(?:等待?|等到|待|经|由|取得|收到|征得|需|让|请|供|交给?|跟|向|和)(?:先|经)?(?:我|用户|本人)的?(?:明确|最终|亲自|再次|来)?(?:确认|同意|批准|通知|答复|授权|拍板|点头)"#
+            + #"|(?:我|本人|用户)(?:明确|最终|亲自)?(?:确认|同意|批准|授权)(?:之)?(?:后|前|再|才)|(?:确认|批准)(?:之)?后(?:再|方可|才)"#
+        let requested = clauses(source)
+        let trialAndFix = directs(trial, in: requested) && directs(fix, in: requested)
+        let asksOne = directs(oneAtATime, in: requested)
+        let interview = stage == .interview || asksOne || directs(#"访谈我|先访谈|逐个问我"#, in: requested)
+        let wait = stage == .confirmation || (directs(gate, in: requested) && !TaskBoundary.isPackagingHold(r.input))
+        let execute = stage == .implementation || TaskBoundary.isDeliveryRequest(r.input)
+            || (stage == nil && directs(implement, in: requested))
+        guard stage != nil || trialAndFix || interview || execute || wait else { return nil }
+
+        let text = outsideQuotes(body)
+        let proposed = clauses(text)
+        if wait {
+            guard let point = text.range(of: gate, options: .regularExpression),
+                !text.matches(TaskBoundary.waivesWait),
+                !text.matches(#"(?:无需|不必|不用|不要|跳过|不需要).{0,6}(?:确认|批准|同意|授权)"#),
+                !directs(implement, in: clauses(String(text[..<point.lowerBound])))
+            else { return "精修稿可能漏掉了先等你确认的要求。" }
+        }
+        if interview {
+            let skippedWait = #"(?:不用|不必|不要|无需|无须|不需要|不等|跳过|未等|没等).{0,10}(?:回答|答复|回复|答完|作答)"#
+            let batching = #"(?:一口气|一次性|一次|同时|一并|连续)(?:给出|发出|提出|问|列出)(?:所有|全部|多个|两|三|[2-9])"#
+            if directs(batching, in: proposed) || text.matches(skippedWait) {
+                return "精修稿可能取消了逐题等待的要求。"
+            }
+            let asksInOrder = text.matches(oneAtATime) || text.matches(#"问.{0,6}(?:一个问题|一题).{0,12}等.{0,6}回答"#)
+            if (asksOne && !asksInOrder) || !text.hasAny(["访谈", "提问", "问题", "先问", "询问", "一问一答", "逐题"]) {
+                return "精修稿可能改动了访谈方式。"
+            }
+        }
+        let builds = directs(implement, in: proposed)
+        if builds && !wait && (stage == .plan || stage == .review || (interview && !execute)) {
+            return "精修稿可能把当前步骤提前推进到了开发。"
+        }
+        if trialAndFix {
+            if !directs(trial, in: proposed) || !directs(fix, in: proposed) {
+                return "精修稿可能漏掉了实际试用或修复。"
+            }
+            let retest = #"复测|回归验证|回归测试|重新(?:试|测|跑|验证)|重试|再(?:次|实际|用|走|跑|亲自){0,3}(?:试|测|验|跑|走|用一遍)|(?:修复|修改|改动)后.{0,8}验证"#
+            if directs(retest, in: requested) && !directs(retest, in: proposed) {
+                return "精修稿可能漏掉了修复后的复测。"
+            }
+        }
+        if stage == .undecided && choice.isEmpty {
+            let unconditional = #"(?:直接|立即|马上|现在就|无需确认即可)(?:开始|着手|进入)?(?:开发|实现|编码|实施|编写代码|写代码)"#
+            if directs(unconditional, in: proposed)
+                && !text.matches(gate)
+                && !text.hasAny(["已确认范围", "已确认的范围", "已授权", "已有授权", "已有明确授权"]) {
+                return "精修稿可能把未选定的阶段改成了立即开发。"
+            }
+            let unknown = #"^(?:当前|目前)?(?:项目|平台|系统)?(?:尚无|暂无|没有)(?:任何|可用|现有|现成|相关|已有){0,3}(?:基础|资料|材料|代码|成果|记录)|^(?:必须|只能|需要)从零开始"#
+            if r.facts.trim.isEmpty && !requested.contains(where: { $0.matches(unknown) })
+                && proposed.contains(where: { $0.matches(unknown) }) {
+                return "精修稿可能把尚未核实的项目背景写成了事实。"
+            }
+        }
+        if !wait && ((stage == .undecided && choice.isEmpty) || execute) {
+            let plan = #"(?:给出?|提供|提交|输出|交付|制定|撰写|拟定|列出|提出|起草|编写|做一份|[只仅](?:交|做|写|出|列|需要|要)).{0,22}(?:方案|建议|计划|路线图|思路)"#
+            let movesAhead = builds || trialAndFix || directs(
+                #"继续推进|接续推进|接着做|完成已|推进已|在.{0,14}范围内.{0,6}(?:推进|完成|继续)|继续完成|实际完成|落实已|交付可用|交付成品|完成改动"#,
+                in: proposed)
+            if directs(plan, in: proposed) && !movesAhead {
+                return "精修稿可能把推进任务改成了只给方案或建议。"
+            }
+        }
+        return nil
+    }
+}

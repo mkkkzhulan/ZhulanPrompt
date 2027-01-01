@@ -9,6 +9,7 @@ enum Modal: String, Identifiable {
     var id: String { rawValue }
 }
 enum Sample: String, CaseIterable, Identifiable {
+    case kickoff = "启动项目"
     case software = "改进软件"
     case brief = "整理周报"
     case fix = "纠正跑偏"
@@ -18,10 +19,11 @@ enum Sample: String, CaseIterable, Identifiable {
     case pitch = "竞品机会"
     case creative = "看板设计"
     case comparison = "同比口径"
-    static let featured: [Sample] = [.software, .brief, .fix, .transfer]
+    static let featured: [Sample] = [.kickoff, .software, .brief, .fix]
     var id: String { rawValue }
     var icon: String {
         switch self {
+        case .kickoff: return "bubble.left.and.bubble.right"
         case .software: return "macwindow"
         case .brief: return "doc.text"
         case .fix: return "arrow.uturn.backward"
@@ -35,6 +37,7 @@ enum Sample: String, CaseIterable, Identifiable {
     }
     var request: Request {
         switch self {
+        case .kickoff: return Request("开始推进样品研究与评价平台的搭建。")
         case .software: return Request("最近工作台打开有点慢，帮我看看怎么优化，原来的功能都要保留。")
         case .brief: return Request("把这周的工作整理成周报。新版已做完，测试发现两个问题，周五还要和设计组确认细节。")
         case .fix:
@@ -85,6 +88,7 @@ final class Desk: ObservableObject {
     }
     @Published var phase: Screen = .write {
         willSet {
+            if newValue != .ask { preparingRefinement = false }
             if phase != newValue && newValue != .review && phase != .write && result != nil && !loading && !detached {
                 // Finish the outgoing edit before a new input can take ownership of the debounce timer.
                 save()
@@ -110,6 +114,7 @@ final class Desk: ObservableObject {
     @Published var selection: SelectionTicket?
     @Published var deleteTarget: Record?
     @Published var isEditingAnswers = false
+    @Published private(set) var preparingRefinement = false
     weak var sourceEditor: NSTextView?
     var onCloseQuick: (() -> Void)?
     var useService: ((String) -> Void)?
@@ -223,7 +228,8 @@ final class Desk: ObservableObject {
     var dirty: Bool { result != nil && (detached || originalRequest != request) }
     var cloudQuestions: Bool { questions.contains { $0.id.hasPrefix("ai.") } }
     var suggestStages: Bool {
-        request.kind == .compose && request.output == .general
+        request.kind == .compose && request.output == .general && !Conversation.keepInThread(request)
+            && ![.undecided, .interview, .confirmation].contains(ProjectKickoff.detect(request))
             && (request.input.count > 230
                 || request.input.hasAny([
                     "分阶段", "交接", "接手", "迁移", "接着做", "再验证", "分几步", "继续开发", "多步骤", "先开发", "搭建", "做一个项目",
@@ -235,11 +241,13 @@ final class Desk: ObservableObject {
     var outstanding: [Question] { Rules.pending(request, in: questions) }
     var visibleQuestions: [Question] {
         if isEditingAnswers {
+            if Conversation.oneAtATime(request) && !answerSet.isEmpty { return answerSet }
             return questions.filter { q in
                 q.prerequisite.map { request.decisions[$0] != nil } ?? true
             }
         }
-        return outstanding
+        // The visible round is also the exact set eligible for accepting recommendations.
+        return Array(outstanding.prefix(Conversation.oneAtATime(request) ? 1 : 3))
     }
     var canSubmit: Bool { request.valid && !loading && privacy != .credential }
     var usable: Bool {
@@ -488,6 +496,7 @@ final class Desk: ObservableObject {
             }
         }
         questions = rec.result?.questions.isEmpty == false ? rec.result!.questions : Rules.questions(request)
+        if let old = rec.generatedFor, stageChoiceChanged(from: old) { clearStageFollowUps() }
         phase = rec.generatedFor != nil && !questions.isEmpty ? .ask : rec.result == nil ? .write : .review
         isEditingAnswers = phase == .ask
     }
@@ -535,6 +544,7 @@ final class Desk: ObservableObject {
         return true
     }
     func local() {
+        preparingRefinement = false
         error = ""
         guard !loading else { return }
         changedInput()
@@ -681,10 +691,23 @@ final class Desk: ObservableObject {
             return
         }
         error = ""
+        let before = request
         Rules.answer(q, value: text, r: &request, all: questions)
+        if q.id == ProjectKickoff.question.id && stageChoiceChanged(from: before) { clearStageFollowUps() }
+    }
+    private func stageChoiceChanged(from old: Request) -> Bool {
+        let id = ProjectKickoff.question.id
+        return old.decisions[id] != request.decisions[id] || old.skipped.contains(id) != request.skipped.contains(id)
+    }
+    // Model questions belong to the stage that produced them. Keep the saved body and its
+    // question set intact for undo, but never mix later-stage answers into a new request.
+    private func clearStageFollowUps() {
+        questions.removeAll { $0.id.hasPrefix("ai.") }
+        request.decisions = request.decisions.filter { !$0.key.hasPrefix("ai.") }
+        request.skipped = request.skipped.filter { !$0.hasPrefix("ai.") }
     }
     func recommended() {
-        let currentRound = Array(visibleQuestions.prefix(isEditingAnswers ? 20 : 3))
+        let currentRound = visibleQuestions
         var manual = false
         for q in currentRound where request.decisions[q.id] == nil && !request.skipped.contains(q.id) {
             guard let value = Rules.recommendation(q) else {
@@ -695,7 +718,9 @@ final class Desk: ObservableObject {
         }
         isEditingAnswers = false
         if manual { toast("有些选项需要你单独选择，也可以跳过") }
-        if outstanding.isEmpty { finishLocal() }
+        if outstanding.isEmpty {
+            if preparingRefinement { preview() } else { finishLocal() }
+        }
     }
     var canUseOriginal: Bool {
         guard request.kind == .compose, request.output == .general, !dirty, !editedConfirmation, !loading,
@@ -789,6 +814,23 @@ final class Desk: ObservableObject {
             error = privacy.message
             return
         }
+        if Conversation.keepInThread(request) {
+            // No source thread is shared with the isolated model. Never replace a hand-edited reply here.
+            if result == nil || dirty { local() } else { phase = .review }
+            toast("这句需要上文，已留在本机。可复制回原对话，或补充材料后精修。")
+            return
+        }
+        if ProjectKickoff.needsStageChoice(request) {
+            if !questions.contains(where: { $0.id == ProjectKickoff.question.id }) {
+                questions.insert(ProjectKickoff.question, at: 0)
+            }
+            decisionSource = request
+            if result == nil { originalRequest = request }
+            isEditingAnswers = false
+            preparingRefinement = true
+            phase = .ask
+            return
+        }
         modal = .cloud
     }
     func send(_ selected: Submission) {
@@ -845,6 +887,13 @@ final class Desk: ObservableObject {
             loading = false
             if !quiet { toast("已停止，本次不覆盖原稿") }
         }
+    }
+    @discardableResult func copyForChat(board: NSPasteboard = .general) -> Bool {
+        guard usable, let body = result?.body, copy(Conversation.forOriginalChat(body), board: board) else {
+            return false
+        }
+        toast("已复制明意指令。粘贴到原对话即可，未发送。")
+        return true
     }
     @discardableResult func copy(_ text: String, board: NSPasteboard = .general) -> Bool {
         guard !text.trim.isEmpty, Privacy.assess(text) != .credential else { return false }

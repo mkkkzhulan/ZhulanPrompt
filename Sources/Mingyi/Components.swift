@@ -159,20 +159,20 @@ struct Drop<T: Choice>: View where T.AllCases: RandomAccessCollection {
                 Button {
                     value = item
                 } label: {
-                    if value == item { Label(item.rawValue, systemImage: "checkmark") } else { Text(item.rawValue) }
+                    if value == item { Label(item.displayName, systemImage: "checkmark") } else { Text(item.displayName) }
                 }
             }
         } label: {
             HStack(spacing: 5) {
                 Image(systemName: icon)
-                Text(value.rawValue).lineLimit(1)
+                Text(value.displayName).lineLimit(1)
                 Image(systemName: "chevron.down").font(.system(size: 8, weight: .bold))
             }
             .font(.system(size: 12, weight: .medium)).foregroundStyle(Color.dim)
             .padding(.horizontal, 6).padding(.vertical, 7).contentShape(Rectangle())
         }
         .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help(name)
-        .accessibilityLabel(name + " " + value.rawValue)
+        .accessibilityLabel(name + " " + value.displayName)
     }
 }
 struct Caption: View {

@@ -403,7 +403,7 @@ struct ComposeView: View {
                         Spacer(minLength: 0)
                         TextAction("Codex 精修", "sparkles", .quiet) { desk.preview() }
                             .disabled(!desk.canSubmit || desk.privacy != .normal || desk.incompletePrivateInput)
-                            .help("⇧⌘↩ 先预览发送内容，确认后才使用现有额度")
+                            .help("⇧⌘↩ 先核对需求和发送内容，确认后才使用现有额度")
                         TextAction("本机整理  ⌘↩", "arrow.up", .solid) { desk.local() }.disabled(!desk.canSubmit)
                             .help("不联网，按本机规则检查和整理")
                     }
@@ -427,6 +427,7 @@ struct ComposeView: View {
     }
     private var inputHint: String {
         guard !desk.request.input.trim.isEmpty else { return desk.request.depth.summary }
+        if Conversation.keepInThread(desk.request) { return "这句要接上文 · 保留原话，复制回原对话" }
         let category = desk.request.activeScenario
         if category == .life && desk.request.scenario == .automatic { return desk.request.depth.summary }
         return category.rawValue + " · " + desk.request.depth.summary
@@ -510,5 +511,5 @@ struct OptionsView: View {
     }
 }
 func option<T: Choice>(_ label: String, _ choice: Binding<T>) -> some View where T.AllCases: RandomAccessCollection {
-    Picker(label, selection: choice) { ForEach(T.allCases) { item in Text(item.rawValue).tag(item) } }
+    Picker(label, selection: choice) { ForEach(T.allCases) { item in Text(item.displayName).tag(item) } }
 }

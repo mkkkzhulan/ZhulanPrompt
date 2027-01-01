@@ -5,6 +5,9 @@ public enum Composer {
     private static func cue(_ r: Request) -> (String, String) {
         let s = r.input + "\n" + r.facts
         if r.kind == .repair { return ("", "让执行方只返修偏差，保留已正确的部分。") }
+        if Delivery.textOnly(r.input) || Delivery.asksForInstructions(r) {
+            return ("", "保留本轮代拟或改写要求，不加入文稿里的执行步骤。")
+        }
         if r.decisions["fileScope"] == "只列清单和差异，保留原件" {
             return (
                 "只读核对本次指定范围。按相对路径列出缺失项、同名不同内容项和无法核验项，附判断依据。缺少核对清单时先标明缺什么。到此停止，保留原件，不补写、不移动、不删除。", "把清点与补齐分开，避免沿用旧授权。"
@@ -32,6 +35,8 @@ public enum Composer {
             || s.matches(#"^(\d|[0-9 +\-×÷*/=?？.,()（）%]+)$"#)
             || (s.hasAny(["只", "不要", "别"]) && s.hasAny(["直接", "按原", "原样", "不要扩展", "不要扩写", "逐字", "保留原文"]))
         if clear { return ("", "原话已经清楚，沿用你的表达。") }
+        if let boundary = TaskBoundary.cue(r.input) { return boundary }
+        if let stage = ProjectKickoff.detect(r) { return stage.cue(for: r) }
         if s.hasAny(["同比", "去年全年", "上年全年", "去年一整年", "同期"]) && !s.hasAny(["不可比", "口径", "不称", "不能叫"]) {
             return ("先核对两组数据的统计周期和计算口径。周期不一致时，明确写出各自的时间范围，避免误称同比。", "比较期不同，变化幅度和同比的含义也不同。")
         }
@@ -53,6 +58,10 @@ public enum Composer {
         }
         switch r.activeScenario {
         case .software:
+            // “每次只问一个问题” describes the interview, not a reported software defect.
+            if ProjectKickoff.asksForInterview(Integrity.outsideQuotes(r.input)) {
+                return ("", "保留访谈顺序和提问方式。")
+            }
             if let focused = TaskFocus.softwareCue(r.input) { return focused }
             if s.hasAny(["慢", "性能", "卡顿", "速度", "耗时", "内存", "延迟", "不流畅", "有点卡"]) {
                 if s.hasAny(["只给方案", "排查方案", "诊断方案", "先给方案", "怎么查", "测量办法", "先讲思路", "先出方案"])
@@ -93,7 +102,7 @@ public enum Composer {
             if s.hasAny(["汇报", "周报", "总结", "会议", "纪要", "月报", "进度", "报告"]) {
                 return ("按读者需要先写结论，分清进展、风险和待定项。没有提供的数字、责任人或时间不自行补全。", "区分已完成和待确认事项，避免虚构进度。")
             }
-            if s.hasAny(["回复", "邮件", "通知", "消息"]) {
+            if TaskBoundary.topic(s).hasAny(["回复", "邮件", "通知", "消息"]) {
                 return ("沿用已有事实和语气，不添加未确认的承诺、时限或收件人。", "保留原有事实和承诺边界。")
             }
         case .handoff:
@@ -134,6 +143,10 @@ public enum Composer {
         return value
     }
     public static func compose(_ r: Request, questions: [Question]? = nil) -> Advice {
+        if Conversation.keepInThread(r) {
+            return Advice(r.input, explanation: "这句话依赖上文，适合在原对话里用。换对话时请补上选定内容。",
+                interpretation: r.input.trim, notes: ["新对话看不到之前的选项。请回到原对话使用，或补上选定内容。"])
+        }
         let src = r.input.trim
         let qs = questions ?? Rules.questions(r)
         let chosen = qs.compactMap { q -> String? in
@@ -143,7 +156,8 @@ public enum Composer {
         let rest = r.decisions.keys.filter { key in !qs.contains(where: { $0.id == key }) }.sorted()
             .compactMap { r.decisions[$0] }
         let answers = chosen + rest
-        let unresolved = qs.filter { r.decisions[$0.id] == nil }
+        let single = Conversation.oneAtATime(r)
+        let unresolved = single ? Array(Rules.pending(r, in: qs).prefix(1)) : qs.filter { r.decisions[$0.id] == nil }
         let suggestion = cue(r)
         let omit = Integrity.conflictsWithCue(r) && r.kind == .compose
         let cue = omit ? "" : suggestion.0
@@ -175,6 +189,9 @@ public enum Composer {
         }
         if !unresolved.isEmpty {
             parts.append("仍需确认（不要代为决定）\n" + unresolved.map { "- " + $0.text }.joined(separator: "\n"))
+        }
+        if single && !r.skipped.isEmpty {
+            parts.append("跳过的选择仍未确认，请勿代为决定。")
         }
         if !cue.isEmpty && !answers.contains(cue) && !src.contains(cue) { parts.append(cue) }
         if !r.guidance.trim.isEmpty && !Integrity.literalTask(r) && !Rules.limitsScope(r.input) {

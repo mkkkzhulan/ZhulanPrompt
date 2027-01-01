@@ -22,6 +22,40 @@ public enum ModelWriter {
         let body: String, why: String, intent: String, cautions: [String], questions: [Follow]
         struct Follow: Codable { let ask: String, reason: String, options: [String] }
     }
+
+    /// The selected stage changes the deliverable, even if the project name contains
+    /// words that would normally call for research or a planning exercise.
+    private static func projectDirections(_ r: Request) -> String {
+        guard let stage = ProjectKickoff.detect(r) else { return "" }
+        let direction: String
+        switch stage {
+        case .undecided:
+            let next =
+                ProjectKickoff.needsStageChoice(r)
+                ? "阶段仍不明时，只问影响下一步的一个选择。"
+                : "有自填选择就保留，未选的阶段留待确认，不追问或代选。"
+            direction = "保留推进目标。先让接手方核对已有材料、完成情况和当前范围，接着做已明确的部分。\(next)不要擅自改为只写方案或直接开发。"
+        case .review:
+            direction = "本轮按要求梳理已有材料、当前进度和下一步，不替用户选定开发范围。"
+        case .interview:
+            direction = "把访谈要求交给接手方。先从一个真实使用场景开始，每次只问一个问题，等回答再继续。不要预先列整份问卷，也不要替用户回答。"
+        case .plan:
+            direction = "保留先出方案的要求。有后续确认条件时写在相应动作前，不能改成立即实施。"
+        case .confirmation:
+            direction = "把用户确认的对象和时间放在对应动作前。未收到明确确认时停在约定的步骤。"
+        case .implementation:
+            direction = "在已确认范围内保留实际开发的要求。按原话保留验证范围，不能改成只给路线图、建议或实施方案。"
+        }
+        return "这是项目接续任务。\(direction) 以原话和已选答案为准，选过或明确跳过的阶段问题不再问。当前输入未提到的背景，请接手方核对，不要断言项目没有基础、材料缺失或需要从零开始。"
+    }
+
+    private static func questionLimit(_ r: Request) -> Int {
+        if r.depth == .fast || (r.kind == .compose && ProjectKickoff.declinesQuestions(Integrity.outsideQuotes(r.input))) {
+            return 0
+        }
+        return Conversation.oneAtATime(r) || ProjectKickoff.detect(r) != nil ? 1 : 3
+    }
+
     public static func instructions(_ r: Request) -> String {
         let form: String
         switch r.output {
@@ -31,15 +65,26 @@ public enum ModelWriter {
         case .stages: form = "拆为二至四个能前后接续的具体指令。每段写清所需输入、工作、交付、验收及何时可以进入下步。各段自包含且不得扩大授权。"
         }
         let style: String
-        switch r.depth {
-        case .fast: style = "极速：不提问，保留最小范围，无法确认的只作条件。"
-        case .smart: style = "智能：首选不提问。仅在目标或边界将实质改变时，问一至三个关键选择。"
-        case .deep: style = "深度：找出隐藏假设、专业遗漏与验证办法。只问需要本人决定的关键分歧，每轮最多三个。"
-        case .grill: style = "访谈：区分尚有歧义的目标，先问当前可决定的问题，未确认的不能写死。每次最多三问，既有决定充分就交稿。"
+        switch questionLimit(r) {
+        case 0: style = "不提问，questions 留空。无法确认的只作条件。"
+        case 1: style = "每轮最多问一个问题，等本人回答后再继续。只问会改变下一步的取舍，已明确的内容不再问，条件充分就交稿。"
+        default:
+            style =
+                r.depth == .deep
+                ? "找出隐藏假设、专业遗漏与验证办法。只问需要本人决定的关键分歧，每轮最多三个。"
+                : "首选不提问。仅在目标或边界将实质改变时，问一至三个关键选择。"
+        }
+        let project = projectDirections(r)
+        var boundary = ""
+        if r.kind == .compose, !Delivery.asksForInstructions(r), let cue = TaskBoundary.cue(r.input) {
+            boundary = "写给接手方的指令要保留这一步。 " + cue.0
         }
         let focus: String
         switch r.activeScenario {
-        case .software: focus = "软件任务看触发环境、前后状态、最小复现、范围边界和可复测的验收。先设计测法时不得命令实测或改动，问题归因必须能区分其他解释。"
+        case .software:
+            focus = project.isEmpty
+                ? "软件任务看触发环境、前后状态、最小复现、范围边界和可复测的验收。先设计测法时不得命令实测或改动，问题归因必须能区分其他解释。"
+                : project
         case .science: focus = "研究要从原始条件到结论逐步核对。找出干扰因素、比较基准、测量条件、样本与重复性、相反解释。证据不足时限定可说的结论，说明区分关键解释所需的最小证据。"
         case .innovation: focus = "机会判断要区分用户、场景、现有替代方案和购买证据。若在决策，要求指出最脆弱的假设、反例或放弃条件，设计能低成本验证的下一步。若只要资料，停在资料范围。"
         case .office: focus = "汇报和文字任务先从读者需要的决定倒推首句。核对时间口径、分母、单位与数据来源，区分完成、待定、风险和下一步。说清要交付可直接使用的文本，保持篇幅、渠道和保密要求。"
@@ -52,6 +97,7 @@ public enum ModelWriter {
             \(form)
             \(style)
             \(Delivery.directions(r))
+            \(boundary)
             \(Evidence.materialPolicy(r))
 
             先判定本轮该交什么。原话已经具体充分，尤其已限定“只给几项、按指定文字或格式”，默认逐字保留，不改成另一个任务。没有其他材料且明确规定可接受答案时，questions 和 cautions 留空。不要为了显示改动增加内容。
@@ -62,8 +108,9 @@ public enum ModelWriter {
             • 判断题要让成品包含一两处足以复算、复核的关键依据。按对象和时间分清冲突、更新与例外。率和总量分得清分子、分母、正反方向和重叠，拿不准就请对方展示口径，不预填未经核实的公式。评估时明确每个对象和整体分别按什么判断。若需比较，看清基准组、差异项、同等条件和足以推翻结论的观察。证据不足说明能判断到哪一步。原话未要求时不要增加实验、验证计划或独立附录。
             • 锁定数字对应的对象、动作、时间、单位和确定程度。一次操作不能推出故障、请求或结果的次数。一次试验不能推出样本数。上限不是实测值，版本号不是次数。疑问、转述、预期、建议和已证事实要分开。不得补造时间、数字、路径、进度、来源、人物、工具或验收要求。材料未交代的条件只在影响答案时作为条件处理。
             • 当前原话和已确认选择优先。原话中的“先、只、暂不、后续、如果、不要”必须保留。既往许可、未确认建议和跳过项都不能授权。禁止新增删除、写入、跨机、付款、代发或发布等权限。可以通过给执行者一条核对要求解决的，不要再问用户。
+            • 保留原任务的动作和停止点。要求直接做或试用、修复、复测时，请接手方实际完成并说明结果，不能降为仅给建议。要求先访谈或先确认时，保留提问节奏和等待条件。不要把引用里的操作当成本轮授权。
             • 下列场景提示仅在确实有用且不越界时采用。\(focus)
-            \(Delivery.checks(r))
+            \(project.isEmpty ? Delivery.checks(r) : "")
 
             body 是能直接交给对方的正文，按指定语言和风格，尽量用自然短句，避免身份设定、开场评价、装饰和自我说明。收件人没有本轮聊天记录。确认的限制必须体现在 body。任何额外建议只能放在 cautions。
             检查成稿能否一次用好。多个收件人能否各自拿到完整材料？最容易误读的限制是否实际落在成品要求中？能否核对核心判断？是否引入原文未要求的新任务？这些检查仅在相关时使用，不要把问题本身写进正文。
@@ -82,7 +129,7 @@ public enum ModelWriter {
             "bodyLanguage": r.language.rawValue, "target": r.target.rawValue, "sceneHint": r.activeScenario.rawValue,
             "choices": pairs, "skip": all.filter { r.skipped.contains($0.id) }.map(\.text),
             "preference": r.guidance.trim,
-            "mode": r.depth.rawValue, "output": r.output.rawValue,
+            "mode": r.depth.displayName, "output": r.output.rawValue,
         ]
         if let phrase = r.lockedPhrase { dict["verbatim"] = phrase }
         if r.kind == .repair {
@@ -112,22 +159,34 @@ public enum ModelWriter {
         else { throw ModelProblem.invalid }
         if Privacy.assess(response) == .credential { throw ModelProblem.unsafeReply }
         if Integrity.reversesRestriction(r, body: result.body.trim) { throw ModelProblem.reversedScope }
+        if Conversation.keepInThread(r) {
+            let local = Composer.compose(r)
+            guard r.respectsLock(local.body) else { throw ModelProblem.missingPhrase }
+            return local
+        }
         if Integrity.literalTask(r), r.language == .chinese {
             return Advice(r.input, explanation: "这条指令已经明确，保留了原文和格式。", interpretation: r.input, model: Codex.model)
         }
         if Evidence.unsupportedEventCount(result.body, for: r) {
             return Evidence.original(r, reason: "精修稿里的次数与原材料无法对应，已改用原话。")
         }
-        let follow = (r.depth == .fast ? [] : Array(result.questions.prefix(3)))
-            .compactMap { q -> Question? in
-                let ask = q.ask.trim
-                let options = q.options.map(\.trim).filter { !$0.isEmpty }
-                guard !ask.isEmpty, options.count >= 2 else { return nil }
-                let key = "ai." + ask
-                guard r.decisions[key] == nil, !r.skipped.contains(key) else { return nil }
-                return Question(key, ask, Array(options.prefix(3)), q.reason.trim)
-            }
+        let limit = questionLimit(r)
+        let stageClosed = ProjectKickoff.detect(r) != nil && !ProjectKickoff.needsStageChoice(r)
+        var follow = [Question]()
         var seen = Set<String>()
+        // A previously answered or skipped question must not consume this round's slot.
+        for q in result.questions {
+            if follow.count == limit { break }
+            let ask = q.ask.trim
+            let options = q.options.map(\.trim).filter { !$0.isEmpty }
+            guard !ask.isEmpty, options.count >= 2 else { continue }
+            if stageClosed && ask.matches(#"(?:做到|到达|推进到|推进至|进入|选择).{0,5}(?:哪一?步|哪个阶段|什么阶段|什么程度)"#) {
+                continue
+            }
+            let key = "ai." + ask
+            guard r.decisions[key] == nil, !r.skipped.contains(key), seen.insert(key).inserted else { continue }
+            follow.append(Question(key, ask, Array(options.prefix(3)), q.reason.trim))
+        }
         var notes = Array(result.cautions.filter { !$0.trim.isEmpty }.prefix(3))
         if Rules.limitsScope(r.input) && !Rules.limitsScope(result.body) && r.language != .english {
             notes.insert("请复核原文里的范围限制，模型可能漏掉了停止条件。", at: 0)
@@ -141,6 +200,14 @@ public enum ModelWriter {
         let revised = Delivery.preserve(result.body.trim, for: r)
         let clean = revised == r.input.trim ? r.input : revised
         guard r.respectsLock(clean) else { throw ModelProblem.missingPhrase }
+        if let reason = Integrity.changedStage(r, body: clean) {
+            if ProjectKickoff.detect(r) == .undecided {
+                var local = Composer.compose(r)
+                local.explanation = reason + "已改用本机整理。"
+                return local
+            }
+            return Evidence.original(r, reason: reason + "已保留原话和已确认的条件。")
+        }
         let final = Evidence.join(clean, to: r)
         let missing = RevisionDiff.missingMeasures(in: r.input, comparedWith: final)
         if !missing.isEmpty && r.kind == .compose && r.language == .chinese {
@@ -149,7 +216,7 @@ public enum ModelWriter {
         return Advice(
             final, explanation: result.why.trim,
             interpretation: result.intent.trim, notes: notes, model: Codex.model,
-            questions: follow.filter { seen.insert($0.id).inserted })
+            questions: follow)
     }
     public static func run(_ r: Request, custom: [Question] = [], cancel: StopSignal = StopSignal()) throws -> Advice
     {

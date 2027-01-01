@@ -58,9 +58,15 @@ public struct RevisionDiff {
         return result
     }
 
+    // Require a time-of-day qualifier or minutes for bare Chinese numerals. “改简单一点” has no deadline.
+    private static let clock =
+        #"(?:(?:早上|上午|中午|下午|晚上|凌晨|明早|今晚|早晨)(?:[0-9]{1,2}|[零〇一二两三四五六七八九十]{1,3})点"#
+        + #"|[0-9]{1,2}点|[零〇一二两三四五六七八九十]{1,3}点(?=半|整|[零〇一二三四五六七八九十0-9]))"#
+        + #"(?:半|整|[0-9零〇一二三四五六七八九十]{1,3}分?)?(?![0-9项个])"#
     private static let measures = try! NSRegularExpression(
         pattern:
-            #"(?<![0-9.])(?:(?:至少|最多|至多|不少于|不超过|不高于|不低于|低于|高于|大于|小于|≥|≤|<|>)[ \t]{0,8})?[+−-]?(?:[0-9]{1,2}[:：][0-9]{2}(?::[0-9]{2})?|[0-9]+(?:\.[0-9]+)?[ \t]*(?:°C|℃|%|％|毫升|毫克|千克|公斤|厘米|毫米|小时|分钟|万元|元|字|人|组|件|份|本|张|天|周|秒|次|条|页|段|行|批|克|(?:mg|kg|ml|mm|cm|g|μl|μm|µm|ppm|rpm)(?![a-z])))"#,
+            #"(?<![0-9.])(?:(?:至少|最多|至多|不少于|不超过|不高于|不低于|低于|高于|大于|小于|≥|≤|<|>)[ \t]{0,8})?[+−-]?(?:"# + clock
+            + #"|[0-9]{1,2}[:：][0-9]{2}(?::[0-9]{2})?|[0-9]+(?:\.[0-9]+)?[ \t]*(?:°C|℃|%|％|毫升|毫克|千克|公斤|厘米|毫米|小时|分钟|万元|元|字|人|组|件|份|本|张|天|周|秒|次|条|页|段|行|批|克|(?:mg|kg|ml|mm|cm|g|μl|μm|µm|ppm|rpm)(?![a-z])))"#,
         options: .caseInsensitive)
 
     /// Not a semantic verdict. Point out missing quantities with their original units.

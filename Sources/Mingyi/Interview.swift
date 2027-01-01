@@ -4,8 +4,9 @@ import SwiftUI
 struct Interview: View {
     @ObservedObject var desk: Desk
     @ViewState private var showOriginal = false
-    private var visible: [Question] {
-        Array(desk.visibleQuestions.prefix(desk.isEditingAnswers ? 20 : 3))
+    private var visible: [Question] { desk.visibleQuestions }
+    private var canRefine: Bool {
+        desk.canSubmit && desk.privacy == .normal && !desk.incompletePrivateInput && !desk.editingPrivateBody
     }
     var body: some View {
         VStack(spacing: 0) {
@@ -61,11 +62,15 @@ struct Interview: View {
                         QuestionCard(desk: desk, question: q)
                     }
                     if visible.isEmpty && !desk.isEditingAnswers {
-                        Text(desk.request.skipped.isEmpty ? "这些选择只用于本次需求。你可以回改，或直接生成正文。" : "跳过的选择会按待确认处理，不视为授权。")
+                        Text(!desk.request.skipped.isEmpty ? "跳过的选择仍然待定，不视为授权。" :
+                            desk.preparingRefinement ? "下一步先看发送预览，确认后才会交给 Codex。" :
+                            "这些选择只用于本次需求。你可以回改，或直接生成正文。")
                             .font(.system(size: 13)).foregroundStyle(Color.dim)
                     }
-                    if !desk.isEditingAnswers && desk.questions.count > desk.answerSet.count + visible.count {
-                        Text("有些问题取决于前面的回答，会在下一轮出现。").font(.caption).foregroundStyle(Color.dim)
+                    if !desk.isEditingAnswers && !visible.isEmpty
+                        && desk.questions.count > desk.answerSet.count + visible.count {
+                        Text(Conversation.oneAtATime(desk.request) ? "逐题访谈 · 答完这一题再继续。" : "部分问题会在下一轮出现。")
+                            .font(.caption).foregroundStyle(Color.dim)
                     }
                 }
                 .padding(.horizontal, desk.quick ? 22 : 32).padding(.bottom, 22).frame(maxWidth: 820)
@@ -87,16 +92,25 @@ struct Interview: View {
                     TextAction("先出草稿", "", .plain, small: true) { desk.finishLocal() }
                 }
                 Spacer(minLength: 0)
-                if desk.cloudQuestions || desk.outstanding.isEmpty {
-                    TextAction("Codex 精修", "sparkles", .quiet, small: desk.quick) { desk.preview() }
-                        .disabled(desk.privacy != .normal || desk.incompletePrivateInput || !desk.canSubmit)
-                }
-                if !desk.outstanding.isEmpty {
-                    TextAction("全部按推荐", "checkmark", .solid, small: desk.quick) { desk.recommended() }
-                        .keyboardShortcut(.return, modifiers: .command)
+                if desk.preparingRefinement && desk.outstanding.isEmpty {
+                    TextAction("本机出稿", "", .plain, small: true) { desk.finishLocal() }
+                    TextAction("预览精修", "sparkles", .solid, small: desk.quick) { desk.preview() }
+                        .disabled(!canRefine).keyboardShortcut(.return, modifiers: .command)
                 } else {
-                    TextAction("生成正文", "arrow.right", .solid, small: desk.quick) { desk.finishLocal() }
+                    if desk.cloudQuestions || desk.outstanding.isEmpty {
+                        TextAction("Codex 精修", "sparkles", .quiet, small: desk.quick) { desk.preview() }
+                            .disabled(!canRefine)
+                    }
+                    if !desk.outstanding.isEmpty {
+                        TextAction(visible.count == 1 ? "本题按推荐" : "本轮按推荐", "checkmark", .solid, small: desk.quick) {
+                            desk.recommended()
+                        }
+                        .disabled(!visible.contains { Rules.recommendation($0) != nil && desk.request.decisions[$0.id] == nil && !desk.request.skipped.contains($0.id) })
                         .keyboardShortcut(.return, modifiers: .command)
+                    } else {
+                        TextAction("生成正文", "arrow.right", .solid, small: desk.quick) { desk.finishLocal() }
+                            .keyboardShortcut(.return, modifiers: .command)
+                    }
                 }
             }
             .padding(.horizontal, desk.quick ? 16 : 26).padding(.vertical, 15)

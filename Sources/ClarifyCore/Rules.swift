@@ -3,8 +3,15 @@ import Foundation
 /// Deterministic, on-device checks. A suggestion only becomes part of the user's goal after selection.
 public enum Rules {
     public static func classify(_ text: String) -> Scenario {
+        classify(text, facts: "")
+    }
+
+    public static func classify(_ text: String, facts: String) -> Scenario {
         // An explicit deliverable beats background nouns, such as “测试” inside a weekly report.
-        let lead = String(text.prefix(200))
+        let original = Integrity.outsideQuotes(String(text.prefix(200)))
+        let lead = TaskBoundary.topic(original)
+        if TaskBoundary.isPackagingHold(original) { return .handoff }
+        if TaskBoundary.isDeliveryRequest(original) { return .software }
         if TaskFocus.isRoster(lead) { return .office }
         if lead.matches(
             #"(?:整理成|写成|拟|出一份|生成|写|准备|发|做|润色|改成|汇总成|起草).{0,12}(?:周报|月报|会议纪要|汇报|邮件|通知|简报|演示文稿|发言稿|邀请函)|^(?:周报|月报|会议纪要|邮件草稿)"#
@@ -12,8 +19,12 @@ public enum Rules {
             return .office
         }
         if lead.matches(
-            #"(?i)交接(?:包|说明|文档|材料|指令)|接手(?:说明|人)|(?:换到|迁到|迁移|移到|转移到|交给).{0,15}(?:M[1-9]|机器|同事|智能体|继续开发|接着做)|(?:外盘|目录|文件夹|备份).{0,12}(?:清理|去重|归档|整理|核对|缺|同步|重复)"#
+            #"(?i)交接(?:包|说明|文档|材料|指令)|接手(?:说明|人)|(?:换到|迁到|迁移|移到|转移到|交给).{0,15}(?:M[1-9]|机器|同事|智能体|继续开发|接着做)"#
         ) {
+            return .handoff
+        }
+        if ProjectKickoff.isBuildRequest(text) { return .software }
+        if lead.matches(#"(?:外盘|目录|文件夹|备份).{0,12}(?:清理|去重|归档|整理|核对|缺|同步|重复)"#) {
             return .handoff
         }
         if lead.hasAny(["提示词优化器", "本轮只诊断", "启动慢", "打开有点慢", "界面卡", "复现步骤", "运行报错", "工作台打开", "崩溃", "闪退"]) { return .software }
@@ -60,12 +71,17 @@ public enum Rules {
                 ]
             ),
         ]
-        let data = Data(text.lowercased().utf8)
-        let scored = vocabulary.map { (cat, terms) in
-            (cat, terms.reduce(0) { $0 + (data.range(of: Data($1.utf8)) != nil ? (2 + min($1.count, 4)) : 0) })
+        // Only consult background vocabulary if the instruction has no subject of its own.
+        func subject(_ source: String) -> Scenario? {
+            guard !source.isEmpty else { return nil }
+            let data = Data(source.lowercased().utf8)
+            let scored = vocabulary.map { (cat, terms) in
+                (cat, terms.reduce(0) { $0 + (data.range(of: Data($1.utf8)) != nil ? (2 + min($1.count, 4)) : 0) })
+            }
+            guard let best = scored.max(by: { $0.1 < $1.1 }), best.1 > 0 else { return nil }
+            return best.0
         }
-        let best = scored.max { $0.1 < $1.1 }
-        return (best?.1 ?? 0) == 0 ? .life : (best?.0 ?? .life)
+        return subject(TaskBoundary.topic(text)) ?? subject(facts) ?? .life
     }
 
     public static func demandsAction(_ s: String) -> Bool {
@@ -81,7 +97,9 @@ public enum Rules {
         let s = (request.input + "\n" + request.facts + (request.kind == .repair ? "\n" + request.correction : ""))
             .trim
         let deep = request.depth == .deep || request.depth == .grill
-        guard request.depth != .fast, !s.isEmpty, request.kind != .repair, !Integrity.literalTask(request) else {
+        guard request.depth != .fast, !s.isEmpty, request.kind != .repair, !Integrity.literalTask(request),
+            !ProjectKickoff.declinesQuestions(request.input)
+        else {
             return []
         }
         var qs: [Question] = []
@@ -89,6 +107,11 @@ public enum Rules {
             qs.append(Question(id, text, options, why, after: dependent))
         }
         let instruction = request.input.trim
+        if Delivery.textOnly(instruction) || Delivery.asksForInstructions(request) { return [] }
+        if request.facts.trim.isEmpty && TaskFocus.isContinuation(instruction) { return [] }
+        if let stage = ProjectKickoff.originalStage(request) {
+            return stage == .undecided ? [ProjectKickoff.question] : []
+        }
         let files = instruction.hasAny(["文件", "资料", "外盘", "硬盘", "目录", "附件", "照片", "备份", "磁盘", "文件夹"])
         if files && !TaskFocus.writingFromMaterial(instruction) && instruction.hasAny(["清理", "去重", "整理", "归档", "同步", "收拾", "补齐", "处理一下"])
             && !s.hasAny([
@@ -119,6 +142,7 @@ public enum Rules {
             }
             let action = instruction.replacingOccurrences(of: "优化器", with: "工具")
             if action.hasAny(["优化", "升级", "重做", "好用", "改进", "改一下", "改造"]) && !limitsScope(s)
+                && !TaskBoundary.isDeliveryRequest(instruction)
                 && !s.hasAny([
                     "写代码", "直接修", "改好", "改代码", "落地", "实现", "执行", "只", "完成", "修改", "改完", "修复", "修好", "修完", "试用", "跑通", "用一遍", "给方案", "出方案", "设计稿",
                     "诊断", "动手",
@@ -145,7 +169,7 @@ public enum Rules {
             if !TaskFocus.isRoster(instruction) && !TaskFocus.boundedEdit(instruction) && !s.hasAny([
                 "上级", "领导", "同事", "组内", "团队", "内部", "客户", "消费者", "总监", "经理", "老板", "主管", "家长", "部门", "全员", "员工",
                 "供应商", "老板", "收件人", "对外", "同学", "给我本人", "我自己看", "评委", "董事", "读者", "负责人", "给搭档", "收件方", "给家人",
-            ]) && instruction.hasAny(["周报", "报告", "汇报", "演示", "通知", "发言", "ppt", "邮件", "月报", "总结"]) {
+            ]) && TaskBoundary.topic(instruction).hasAny(["周报", "报告", "汇报", "演示", "通知", "发言", "ppt", "邮件", "月报", "总结"]) {
                 add("audience", "这份内容主要给谁看？", ["内部同事，方便跟进", "负责人，方便做决定", "外部读者，去掉内部细节"], "受众会决定信息密度和能公开的范围。")
             }
         case .handoff:

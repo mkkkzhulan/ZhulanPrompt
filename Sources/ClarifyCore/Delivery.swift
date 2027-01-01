@@ -3,9 +3,22 @@ import Foundation
 /// Distinguish a request to draft instructions from a request to perform those instructions.
 /// User-facing delivery type is explicit and wins over this narrow natural-language detector.
 public enum Delivery {
+    /// Recognize the outer writing task before examining the commands it contains.
+    static func textOnly(_ input: String) -> Bool {
+        let lead = String(input.prefix(160))
+        guard !lead.matches(#"(?:然后|再|随后|写完后|生成后|接着|直接)(?:照着?|按|按照)?(?:这份|这个|这条|该|上面的)?(?:提示词|指令)?(?:去|来)?执行|(?:不用|不要|无需|不必|别)(?:再|给我|写|给|做){0,3}(?:提示词|指令)"#)
+        else { return false }
+        return lead.matches(
+            #"(?:拟|写|留|代拟|起草|给|改写|生成|优化|润色|只要|只改|整理成).{0,16}(?:提示词(?!优化器|编辑器|管理器|生成器|工具|助手|库)|返工指令|交接稿|文案|一段话|一段文字|代办说明)"#
+            + #"|(?:这段|这条|这个)提示词(?:不用|不要|别|无需)(?:你)?执行"#)
+    }
+
     public static func asksForInstructions(_ r: Request) -> Bool {
         guard r.kind == .compose, r.output == .general else { return false }
         // “做一个提示词优化器” asks for software, not for a prompt.
+        if textOnly(r.input) && r.input.matches(#"提示词(?!优化器|编辑器|管理器|生成器|工具|助手|库)|(?:写|拟|留).{0,8}一段话.{0,12}(?:给|让|请|交给)"#) {
+            return true
+        }
         let s = r.input.trim.replacingOccurrences(
             of: #"提示词(?:优化器|编辑器|管理器|生成器|工具|助手|库)|prompt\s+(?:optimizer|manager|editor|generator|library)\b"#,
             with: "工具", options: [.regularExpression, .caseInsensitive])
@@ -66,7 +79,7 @@ public enum Delivery {
         ]) {
             priorities.append("实际摆放或制作要让人空手按文字走一遍，核对每一步所需的材料、工具、尺寸、位置和可移动范围，不能默认现场另有工具或空间。")
         }
-        if s.hasAny([
+        if TaskBoundary.topic(s).hasAny([
             "通知", "话术", "转述", "口播", "发给", "广播", "对外", "邀请", "短评", "一句", "标识", "指路", "提醒", "看板", "立牌", "告示", "交给",
             "语音",
         ]) {

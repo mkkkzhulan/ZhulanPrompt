@@ -146,7 +146,12 @@ struct ReviewView: View {
                     }
                 }
                 HStack(spacing: 9) {
-                    if desk.result?.model == nil || desk.dirty {
+                    if Conversation.keepInThread(desk.request) && !desk.dirty {
+                        TextAction("补充上文", "text.badge.plus", .plain, small: true) {
+                            desk.showFacts = true
+                            desk.phase = .write
+                        }
+                    } else if desk.result?.model == nil || desk.dirty {
                         TextAction("Codex 精修", "sparkles", .quiet, small: desk.quick) { desk.preview() }
                             .disabled(
                                 !desk.canSubmit || desk.privacy != .normal || desk.incompletePrivateInput
@@ -160,6 +165,11 @@ struct ReviewView: View {
                     if desk.selection != nil || desk.useService != nil {
                         TextAction("替换选区", "arrow.left.arrow.right", .quiet, small: desk.quick) { desk.replace() }
                             .disabled(!desk.usable).help("只替换原始选区，不代为发送")
+                    }
+                    if !desk.quick {
+                        TextAction("带回原对话", "bubble.left", .quiet, small: true) { desk.copyForChat() }
+                            .disabled(!desk.usable)
+                            .help("复制当前正文并带上 $mingyi。已有唤起词时保留原文，不会自动发送。")
                     }
                     TextAction("复制正文", "doc.on.doc", .solid, small: desk.quick) { desk.copy(desk.result?.body ?? "") }
                         .disabled(!desk.usable).keyboardShortcut("c", modifiers: [.shift, .command])

@@ -1,4 +1,4 @@
 interface:
   display_name: "明意"
-  short_description: "直接在当前对话澄清原意、纠正偏差，按选择继续做或只交提示词"
-  default_prompt: "用 $mingyi 帮我理清这条需求，只问会改变结果的问题，确认后留在当前对话继续。"
+  short_description: "在原对话里接着做、逐题访谈或只改提示词，保留你已经定下的范围"
+  default_prompt: "用 $mingyi 结合这段对话理清我的需求，按我这次要求的范围继续，只问会改变结果的问题。"

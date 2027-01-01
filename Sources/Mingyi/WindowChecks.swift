@@ -321,10 +321,141 @@
             serviceChecks()
             revisionChecks()
             confirmationChecks()
+            await conversationChecks()
             main.close()
             print("Native UI checks: \(passed) passed, \(errors.count) failed")
             exit(errors.isEmpty ? 0 : 2)
         }
+        /// Exercise both launch paths with a synthetic request. The private pasteboard never
+        /// replaces a person's clipboard, and send is never called from the offline suite.
+        private func conversationChecks() async {
+            let d = Desk(store: store)
+            let window = host.window(for: d)
+            let board = NSPasteboard.withUniqueName()
+            defer { board.releaseGlobally(); window.close() }
+            window.orderBack(nil)
+            d.prefs.appearance = .light
+            d.useSample(.kickoff)
+            d.notice = ""
+            await shot(window, "project-input")
+            let q = ProjectKickoff.question
+            d.local()
+            check(d.phase == .ask && d.visibleQuestions == [q] && !d.preparingRefinement, "project has one stage question")
+            await shot(window, "project-stage")
+            d.answer(q, q.options[1])
+            d.finishLocal()
+            let prompt = d.result?.body ?? ""
+            check(d.usable && prompt.contains("每次只问我一个问题") && !prompt.contains("对照条件"), "interview instruction")
+            check(!d.suggestStages, "no stage split for interview")
+            await shot(window, "project-interview")
+            check(d.copyForChat(board: board) && board.string(forType: .string) == "$mingyi " + prompt,
+                  "return only visible draft and invocation to chat")
+            let recordID = d.current
+            d.beginAnswers()
+            d.answer(q, q.options[2])
+            check(!d.usable && !d.copyForChat(board: board) && board.string(forType: .string) == "$mingyi " + prompt,
+                  "do not copy stale text while changing stage")
+            d.finishLocal()
+            check(d.usable && d.previousBodies.last == prompt && d.result?.body.contains(q.options[2]) == true,
+                  "change stage, retain previous draft")
+            d.previous()
+            check(d.request.decisions[q.id] == q.options[1] && d.result?.body == prompt, "restore exact interview decision")
+            let next = Desk(store: store)
+            if let saved = next.history.first(where: { $0.id == recordID }) {
+                next.open(saved)
+                check(next.request.decisions[q.id] == q.options[1] && next.result?.body == prompt, "reopen stage in history")
+            } else { check(false, "no stored project") }
+            d.reset(Sample.kickoff.request)
+            d.local()
+            d.answer(q, q.options[2])
+            let follow = Question("ai.module", "先实现哪个功能？", ["导入清单", "导出清单"], "决定开发范围")
+            d.publish(Advice("开发示例", explanation: "模拟", interpretation: "示例", model: "Fixture", questions: [follow]))
+            d.beginAnswers()
+            d.answer(follow, follow.options[0])
+            d.finishLocal()
+            d.beginAnswers()
+            d.answer(q, q.options[2])
+            check(d.request.decisions[follow.id] == follow.options[0], "reselecting the stage retains its answers")
+            d.answer(q, q.options[1])
+            let revised = Submission(d.request, questions: d.questions)
+            check(d.questions == [q] && d.request.decisions[follow.id] == nil && !revised.preview.contains(follow.options[0])
+                    && !(revised.message ?? "").contains(follow.text), "changing the stage leaves its old questions out of preview")
+            d.save()
+            let restart = Desk(store: store)
+            if let row = restart.history.first(where: { $0.id == d.current }) {
+                restart.open(row)
+                check(restart.questions == [q] && restart.request.decisions[follow.id] == nil, "reopening pending edit isolates stages")
+                restart.discardRevision()
+                check(restart.questions.contains(follow) && restart.request.decisions[follow.id] == follow.options[0],
+                      "undo restores stage-specific answers")
+            } else { check(false, "missing pending stage") }
+            d.finishLocal()
+            check(d.result?.body.contains(follow.options[0]) == false, "no carryover into interview draft")
+            d.previous()
+            check(d.request.decisions[follow.id] == follow.options[0] && d.questions.contains(follow), "previous version retains original stage")
+            d.beginAnswers()
+            d.answer(q, nil)
+            check(d.request.decisions[follow.id] == nil && d.request.skipped.contains(q.id), "skipping drops dependent answers")
+            d.discardRevision()
+            d.reset(Sample.kickoff.request)
+            if let key = previewKey(window) {
+                check(window.performKeyEquivalent(with: key) && d.phase == .ask && d.preparingRefinement
+                        && d.modal == nil && !d.loading, "cloud shortcut asks stage before transmission")
+            } else { check(false, "project shortcut") }
+            d.answer(q, q.options[1])
+            await shot(window, "project-refine")
+            d.preview()
+            await settle(420)
+            let plan = Submission(d.request, questions: d.questions)
+            check(d.modal == .cloud && !d.loading && plan.preview.contains(q.options[1])
+                    && (plan.message?.contains(q.options[1]) ?? false), "chosen stage travels in inspected payload only")
+            if let sheet = window.attachedSheet { await shot(sheet, "project-preview") }
+            else { check(false, "project preview shown") }
+            d.modal = nil
+            await settle(250)
+            d.answer(q, nil)
+            d.preview()
+            check(d.modal == .cloud && !d.loading && !plan.matches(d.request, questions: d.questions),
+                  "explicit skip is respected and invalidates old payload")
+            d.modal = nil
+            await settle(250)
+            d.reset(Request("工作台打开有点慢，帮我优化一下。"))
+            d.request.depth = .grill
+            d.local()
+            check(d.outstanding.count > 1 && d.visibleQuestions.count == 1, "one prompt on the screen")
+            let active = d.visibleQuestions.first
+            d.recommended()
+            check(d.phase == .ask && d.answerSet.count == 1 && d.answerSet.first == active
+                    && d.visibleQuestions.count == 1 && d.visibleQuestions.first != active, "accept only the visible question")
+            await shot(window, "single-round")
+            d.isEditingAnswers = true
+            check(d.visibleQuestions == d.answerSet, "revising answers does not show unseen questions")
+            d.isEditingAnswers = false
+            d.reset(Request("/明意 你再优化一下"))
+            d.preview()
+            check(d.phase == .review && !d.loading && d.modal == nil && d.result?.body == d.request.input
+                    && d.questions.isEmpty, "short follow-up stays local without context")
+            check(d.copyForChat(board: board) && board.string(forType: .string) == d.request.input, "single invocation only")
+            d.result?.body = "/明意 再优化一下，保留标题。"
+            d.preview()
+            check(d.result?.body == "/明意 再优化一下，保留标题。", "preserve manual follow-up edits")
+            d.notice = ""
+            await shot(window, "follow-up")
+            d.phase = .write
+            d.request.facts = "前文是一个清单。"
+            d.preview()
+            check(d.modal == .cloud && !d.loading, "context restores optional model preview")
+            d.modal = nil
+            await settle(250)
+            d.reset(Sample.kickoff.request)
+            d.local()
+            d.answer(q, q.options[0])
+            d.finishLocal()
+            window.setContentSize(NSSize(width: 855, height: 570))
+            d.prefs.appearance = .dark
+            await shot(window, "project-small")
+        }
+
         private func previewKey(_ window: NSWindow) -> NSEvent? {
             NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [.shift, .command], timestamp: 0,
                 windowNumber: window.windowNumber, context: nil, characters: "\r", charactersIgnoringModifiers: "\r",

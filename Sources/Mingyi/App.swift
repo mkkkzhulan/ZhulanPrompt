@@ -108,9 +108,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.55) { [self] in
                 let ok = mainWindow.isVisible && mainWindow.title == Release.name && mainWindow.contentView != nil
                 print("native_window: \(ok)")
-                exit(ok ? 0 : 2)
+                let workflow = ok && checkInstalledWorkflow()
+                print("local_workflow: \(workflow)")
+                exit(workflow ? 0 : 2)
             }
         }
+    }
+    /// Exercise the installed binary's actual actions against the temporary smoke-test library.
+    /// No global clipboard, selected text, personal records or model calls.
+    private func checkInstalledWorkflow() -> Bool {
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        home.useSample(.kickoff)
+        home.local()
+        let q = ProjectKickoff.question
+        guard home.phase == .ask, home.visibleQuestions == [q] else { return false }
+        home.answer(q, q.options[1])
+        home.finishLocal()
+        guard home.usable, let draft = home.result?.body, draft.contains("每次只问我一个问题"),
+            home.copyForChat(board: board), board.string(forType: .string) == "$mingyi " + draft
+        else { return false }
+        home.beginAnswers()
+        home.answer(q, q.options[2])
+        home.finishLocal()
+        guard home.result?.body.contains(q.options[2]) == true else { return false }
+        home.previous()
+        guard home.result?.body == draft, home.request.decisions[q.id] == q.options[1] else { return false }
+        home.reset(Request("就按第二个做，其余不动。"))
+        home.preview()
+        return home.modal == nil && !home.loading && home.usable && home.result?.body == home.request.input
     }
     func applicationSupportsSecureRestorableState(_ app: NSApplication) -> Bool { true }
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
